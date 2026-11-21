@@ -32,6 +32,51 @@ let browser = null;
 let page = null;
 let initialized = false;
 let initializing = null;
+let browserCloseTimer = null;
+const BROWSER_CLOSE_AFTER_SUCCESS_MS = Math.max(1000, Number(process.env.WHATSAPP_BROWSER_CLOSE_AFTER_SUCCESS_MS || 3000));
+
+function cancelBrowserCloseTimer() {
+    if (browserCloseTimer) {
+        clearTimeout(browserCloseTimer);
+        browserCloseTimer = null;
+    }
+}
+
+// بستن مرورگر پس از پایان هر عملیات صف‌شده؛ پروفایل ورود حفظ می‌شود.
+async function closeWhatsAppBrowserInstance() {
+    cancelBrowserCloseTimer();
+    try {
+        if (browser) await browser.close().catch(() => {});
+    } finally {
+        browser = null;
+        page = null;
+        initialized = false;
+    }
+}
+
+// برای مسیرهای ارسال مستقیم که خارج از صف کمپین اجرا می‌شوند.
+export function scheduleWhatsAppBrowserClose() {
+    cancelBrowserCloseTimer();
+    browserCloseTimer = setTimeout(async () => {
+        browserCloseTimer = null;
+        try {
+            // اگر صف کمپین در حال اجرا باشد، ابتدا اجازه می‌دهیم تمام شود.
+            await actionQueue.catch(() => {});
+            if (browser && page && !page.isClosed()) {
+                await browser.close().catch(() => {});
+            }
+        } catch (error) {
+            console.warn('[WhatsAppService] بستن خودکار مرورگر ناموفق بود:', error.message);
+        } finally {
+            if (!browser || !browser.isConnected?.()) {
+                browser = null;
+                page = null;
+                initialized = false;
+            }
+        }
+    }, BROWSER_CLOSE_AFTER_SUCCESS_MS);
+    browserCloseTimer.unref?.();
+}
 
 // تمام عملیات واتساپ باید روی یک Page و به‌صورت ترتیبی انجام شوند.
 let actionQueue = Promise.resolve();
@@ -202,6 +247,7 @@ async function getActivePage() {
 }
 
 export async function initWhatsAppService() {
+    cancelBrowserCloseTimer();
     if (initialized && browser && page && !page.isClosed()) {
         return page;
     }
@@ -269,7 +315,8 @@ export async function getWhatsAppAuthStatus() {
     return {
         success: true,
         initialized,
-        connected: Boolean(page && !page.isClosed()),
+        connected: Boolean(browser && browser.isConnected?.() && page && !page.isClosed()),
+        browserOpen: Boolean(browser && browser.isConnected?.() && page && !page.isClosed()),
         url: WHATSAPP_URL
     };
 }
@@ -289,6 +336,9 @@ export async function verifyCode() {
 }
 
 export async function logoutWhatsApp() {
+    cancelBrowserCloseTimer();
+    // بستن دستی وسط ارسال انجام نمی‌شود؛ ابتدا صف فعلی تمام می‌شود.
+    await actionQueue.catch(() => {});
     try {
         if (browser) {
             await browser.close().catch(() => { });
@@ -1250,9 +1300,16 @@ export const processWhatsAppAction = (
     mobile,
     text
 ) => {
-    const run = actionQueue.then(() =>
-        processWhatsAppActionInternal(mobile, text)
-    );
+    const run = actionQueue.then(async () => {
+        let result;
+        try {
+            result = await processWhatsAppActionInternal(mobile, text);
+            return result;
+        } finally {
+            // قبل از شروع گیرنده بعدی، کروم بسته می‌شود.
+            await closeWhatsAppBrowserInstance();
+        }
+    });
 
     actionQueue = run.catch(() => { });
     return run;
@@ -1263,13 +1320,20 @@ export const processWhatsAppImageAction = (
     imagePath,
     caption = ''
 ) => {
-    const run = actionQueue.then(() =>
-        processWhatsAppImageActionInternal(
-            mobile,
-            imagePath,
-            caption
-        )
-    );
+    const run = actionQueue.then(async () => {
+        let result;
+        try {
+            result = await processWhatsAppImageActionInternal(
+                mobile,
+                imagePath,
+                caption
+            );
+            return result;
+        } finally {
+            // بستن کروم بعد از ارسال عکس/عکس‌همراه‌متن نیز انجام می‌شود.
+            await closeWhatsAppBrowserInstance();
+        }
+    });
 
     actionQueue = run.catch(() => { });
     return run;

@@ -1855,6 +1855,88 @@
             font-family: inherit;
             font-weight: 700
         }
+
+        /* کنترل دستی مرورگر واتساپ */
+        .whatsapp-browser-card {
+            border: 1px solid #dbe4f0;
+            background: linear-gradient(145deg, #ffffff, #f8faff);
+        }
+
+        .whatsapp-browser-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 15px;
+            flex-wrap: wrap;
+        }
+
+        .whatsapp-browser-heading h3 {
+            margin-top: 5px;
+            margin-bottom: 8px;
+        }
+
+        .whatsapp-browser-heading p {
+            color: var(--text-muted);
+            font-size: .82rem;
+        }
+
+        .whatsapp-browser-actions {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 18px;
+        }
+
+        .whatsapp-browser-actions button {
+            min-height: 42px;
+        }
+
+        .wa-browser-status {
+            padding: 9px 14px;
+            border-radius: 10px;
+            font-size: .78rem;
+            font-weight: 700;
+            white-space: nowrap;
+        }
+
+        .wa-browser-status.online {
+            background: #dcfce7;
+            color: #047857;
+        }
+
+        .wa-browser-status.offline {
+            background: #fee2e2;
+            color: #b91c1c;
+        }
+
+        .wa-browser-status.unknown {
+            background: #f1f5f9;
+            color: #64748b;
+        }
+
+        .wa-browser-message {
+            margin-top: 13px;
+            font-size: .82rem;
+            line-height: 1.9;
+            min-height: 20px;
+        }
+
+        @media (max-width: 600px) {
+            .whatsapp-browser-actions {
+                flex-direction: column;
+                align-items: stretch;
+            }
+
+            .whatsapp-browser-actions button {
+                width: 100%;
+            }
+
+            .whatsapp-browser-heading {
+                align-items: flex-start;
+                flex-direction: column;
+            }
+        }
     </style>
 </head>
 
@@ -2215,6 +2297,24 @@
 
         <!-- تب ۵: مانیتورینگ و داشبورد جامع -->
         <div id="tab-monitor" class="tab-content">
+            <div class="card whatsapp-browser-card">
+                <div class="whatsapp-browser-heading">
+                    <div>
+                        <div class="section-kicker">WHATSAPP BROWSER CONTROL</div>
+                        <h3>مدیریت مرورگر واتساپ</h3>
+                        <p>باز و بسته کردن دستی Chrome؛ بستن مرورگر اطلاعات ورود و Session را حذف نمی‌کند.</p>
+                    </div>
+
+                </div>
+                <div class="whatsapp-browser-actions">
+                    <button type="button" class="btn btn-success" id="waOpenBrowserBtn"
+                        onclick="openWhatsAppBrowser()">🟢 باز کردن Chrome واتساپ</button>
+                    <button type="button" class="btn btn-danger" id="waCloseBrowserBtn"
+                        onclick="closeWhatsAppBrowser()">🔴 بستن Chrome واتساپ</button>
+
+                </div>
+                <div id="waBrowserMessage" class="wa-browser-message"></div>
+            </div>
             <div class="monitor-header-card">
                 <div>
                     <div class="eyebrow">LIVE MONITORING</div>
@@ -2437,6 +2537,7 @@
         }
 
         window.onload = async () => {
+            refreshWhatsAppBrowserStatus();
             loadMetaOptions();
             attachCampaignFormListeners();
             updateCampaignEstimate();
@@ -4150,6 +4251,76 @@
         loadCampaignImageLibrary();
         updateCampaignEstimate();
         updateCampaignSelectionUI();
+
+
+        async function openWhatsAppBrowser() {
+            const button = document.getElementById('waOpenBrowserBtn');
+            try {
+                button.disabled = true;
+                button.textContent = '⏳ در حال باز کردن Chrome...';
+                const response = await fetch(`${API_URL}/whatsapp/session/open`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }
+                });
+                const data = await response.json();
+                if (!response.ok || !data.success) throw new Error(data.error || 'باز کردن مرورگر ناموفق بود.');
+                setWhatsAppBrowserStatus(Boolean(data.browserOpen));
+                setWhatsAppBrowserMessage('مرورگر واتساپ باز شد. اگر QR نمایش داده شد، آن را اسکن کن.', true);
+            } catch (error) {
+                setWhatsAppBrowserMessage(error.message || 'ارتباط با سرور برقرار نشد.', false);
+            } finally {
+                button.disabled = false;
+                button.textContent = '🟢 باز کردن Chrome واتساپ';
+            }
+        }
+
+        async function closeWhatsAppBrowser() {
+            if (!confirm('مرورگر بسته شود؟ اطلاعات ورود و Session حذف نخواهد شد.')) return;
+            const button = document.getElementById('waCloseBrowserBtn');
+            try {
+                button.disabled = true;
+                button.textContent = '⏳ در حال بستن Chrome...';
+                const response = await fetch(`${API_URL}/whatsapp/session/close`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }
+                });
+                const data = await response.json();
+                if (!response.ok || !data.success) throw new Error(data.error || 'بستن مرورگر ناموفق بود.');
+                setWhatsAppBrowserStatus(false);
+                setWhatsAppBrowserMessage('مرورگر بسته شد؛ اطلاعات ورود و Session حفظ شده‌اند.', true);
+            } catch (error) {
+                setWhatsAppBrowserMessage(error.message || 'ارتباط با سرور برقرار نشد.', false);
+            } finally {
+                button.disabled = false;
+                button.textContent = '🔴 بستن Chrome واتساپ';
+            }
+        }
+
+        async function refreshWhatsAppBrowserStatus() {
+            const statusElement = document.getElementById('waBrowserStatus');
+            if (!statusElement) return;
+            try {
+                const response = await fetch(`${API_URL}/whatsapp/session/status`, { method: 'GET', cache: 'no-store' });
+                const data = await response.json();
+                if (!response.ok || !data.success) throw new Error(data.error || 'دریافت وضعیت ناموفق بود.');
+                setWhatsAppBrowserStatus(Boolean(data.browserOpen));
+            } catch (error) {
+                statusElement.textContent = 'وضعیت نامشخص';
+                statusElement.className = 'wa-browser-status unknown';
+            }
+        }
+
+        function setWhatsAppBrowserStatus(isOpen) {
+            const element = document.getElementById('waBrowserStatus');
+            if (!element) return;
+            element.textContent = isOpen ? '● Chrome باز است' : '● Chrome بسته است';
+            element.className = `wa-browser-status ${isOpen ? 'online' : 'offline'}`;
+        }
+
+        function setWhatsAppBrowserMessage(message, success) {
+            const element = document.getElementById('waBrowserMessage');
+            if (!element) return;
+            element.textContent = message;
+            element.style.color = success ? '#059669' : '#dc2626';
+        }
 
         function showAlert(element, message, isSuccess) {
             element.style.display = 'block';

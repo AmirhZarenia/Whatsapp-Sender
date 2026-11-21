@@ -16,6 +16,7 @@ import WhatsAppCampaign from './models/WhatsAppCampaign.js';
 import {
     initWhatsAppService,
     getWhatsAppAuthStatus,
+    scheduleWhatsAppBrowserClose,
     sendCode,
     verifyCode,
     logoutWhatsApp,
@@ -1558,8 +1559,7 @@ mongoose.connect(
             '✅ Connected to MongoDB'
         );
 
-        initWhatsAppService();
-
+        // Chrome فقط با درخواست دستی یا شروع ارسال باز می‌شود.
         startCampaignScheduler();
 
     })
@@ -4065,6 +4065,41 @@ app.put(
 
 
 // ==========================================
+// کنترل دستی مرورگر واتساپ
+// ==========================================
+
+app.post('/api/whatsapp/session/open', async (req, res) => {
+    try {
+        await initWhatsAppService();
+        const status = await getWhatsAppAuthStatus();
+        return res.json({ success: true, browserOpen: status.browserOpen, status });
+    } catch (error) {
+        console.error('[WhatsAppServer] خطا در باز کردن مرورگر:', error);
+        return res.status(500).json({ success: false, error: error.message || 'باز کردن مرورگر ناموفق بود.' });
+    }
+});
+
+app.post('/api/whatsapp/session/close', async (req, res) => {
+    try {
+        await logoutWhatsApp();
+        const status = await getWhatsAppAuthStatus();
+        return res.json({ success: true, browserOpen: false, status, message: 'مرورگر بسته شد و اطلاعات Session حفظ شد.' });
+    } catch (error) {
+        console.error('[WhatsAppServer] خطا در بستن مرورگر:', error);
+        return res.status(500).json({ success: false, error: error.message || 'بستن مرورگر ناموفق بود.' });
+    }
+});
+
+app.get('/api/whatsapp/session/status', async (req, res) => {
+    try {
+        const status = await getWhatsAppAuthStatus();
+        return res.json({ ...status, browserOpen: Boolean(status.browserOpen) });
+    } catch (error) {
+        return res.status(500).json({ success: false, error: error.message || 'دریافت وضعیت مرورگر ناموفق بود.' });
+    }
+});
+
+// ==========================================
 // تست ارسال متن مستقیم واتساپ
 // ==========================================
 
@@ -4098,6 +4133,7 @@ app.post(
                 text
             );
 
+            if (result?.success) scheduleWhatsAppBrowserClose();
             return res.json(result);
 
         } catch (error) {
