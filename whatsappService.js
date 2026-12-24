@@ -46,7 +46,7 @@ function cancelBrowserCloseTimer() {
 async function closeWhatsAppBrowserInstance() {
     cancelBrowserCloseTimer();
     try {
-        if (browser) await browser.close().catch(() => {});
+        if (browser) await browser.close().catch(() => { });
     } finally {
         browser = null;
         page = null;
@@ -61,9 +61,9 @@ export function scheduleWhatsAppBrowserClose() {
         browserCloseTimer = null;
         try {
             // اگر صف کمپین در حال اجرا باشد، ابتدا اجازه می‌دهیم تمام شود.
-            await actionQueue.catch(() => {});
+            await actionQueue.catch(() => { });
             if (browser && page && !page.isClosed()) {
-                await browser.close().catch(() => {});
+                await browser.close().catch(() => { });
             }
         } catch (error) {
             console.warn('[WhatsAppService] بستن خودکار مرورگر ناموفق بود:', error.message);
@@ -338,7 +338,7 @@ export async function verifyCode() {
 export async function logoutWhatsApp() {
     cancelBrowserCloseTimer();
     // بستن دستی وسط ارسال انجام نمی‌شود؛ ابتدا صف فعلی تمام می‌شود.
-    await actionQueue.catch(() => {});
+    await actionQueue.catch(() => { });
     try {
         if (browser) {
             await browser.close().catch(() => { });
@@ -411,6 +411,7 @@ export async function createWhatsAppContact(name, mobile) {
         throw new Error('دکمه New contact پیدا نشد؛ صفحه فعلی واتساپ را بررسی کن.');
     }
     await wait(800);
+    await openWhatsAppAddPhoneNumber(activePage);
 
     async function findVisibleInput(candidates, description) {
         const handle = await activePage.waitForFunction((items) => {
@@ -535,6 +536,28 @@ async function clickWhatsAppText(activePage, phrases, timeout = 5000) {
         await wait(250);
     }
     return false;
+}
+
+// رابط جدید واتساپ: پس از New contact باید ابتدا Add phone number انتخاب شود.
+async function openWhatsAppAddPhoneNumber(activePage, timeout = 7000) {
+    const clicked = await clickWhatsAppText(
+        activePage,
+        [
+            'Add phone number',
+            'Add phone',
+            'افزودن شماره تلفن',
+            'افزودن شماره'
+        ],
+        timeout
+    );
+
+    if (!clicked) {
+        throw new Error('دکمه Add phone number پس از بازکردن New contact پیدا نشد.');
+    }
+
+    await wait(500);
+    console.log('[WhatsAppService] دکمه Add phone number انتخاب شد.');
+    return true;
 }
 
 async function clickWhatsAppSelectors(activePage, selectors, timeout = 7000) {
@@ -898,6 +921,7 @@ export async function sendTextMessage(mobile, text) {
             }
 
             await wait(700);
+            await openWhatsAppAddPhoneNumber(activePage);
             await fillWhatsAppField(activePage, ['First name', 'first name', 'نام کوچک', 'نام'], phone);
             await fillWhatsAppField(activePage, ['Phone', 'phone number', 'شماره تلفن', 'شماره', 'تلفن'], normalizePhoneForContactField(mobile));
             console.log(`[WhatsAppService] شماره در فرم مخاطب وارد شد: ${phone}`);
@@ -1091,6 +1115,7 @@ async function openWhatsAppChatForImage(activePage, phone) {
     }
 
     await wait(600);
+    await openWhatsAppAddPhoneNumber(activePage);
     await fillWhatsAppField(activePage, ['First name', 'first name', 'نام کوچک', 'نام'], phone);
     await fillWhatsAppField(activePage, ['Phone', 'phone number', 'شماره تلفن', 'شماره', 'تلفن'], normalizePhoneForContactField(mobile));
 
