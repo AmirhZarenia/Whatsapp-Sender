@@ -485,7 +485,7 @@ export async function createWhatsAppContact(name, mobile) {
  * 6) با Enter ارسال نهایی انجام می‌شود.
  */
 const NO_WHATSAPP_MESSAGE =
-    'This phone number is not on WhatsApp. Invite them on your primary device.';
+    "This phone number isn't on WhatsApp. Invite them from your primary device.";
 
 function isVisibleInPage(el) {
     const rect = el.getBoundingClientRect();
@@ -536,6 +536,92 @@ async function clickWhatsAppText(activePage, phrases, timeout = 5000) {
         await wait(250);
     }
     return false;
+}
+
+// روی سیستم‌های کند، آماده‌شدن رابط واتساپ ممکن است چندین ثانیه طول بکشد.
+// به‌جای sleep ثابت، وجود واقعی ریشه برنامه و محتوای صفحه را بررسی می‌کنیم.
+async function waitForWhatsAppAppReady(activePage, timeout = 45000) {
+    const ready = await activePage.waitForFunction(() => {
+        const app = document.querySelector('#app');
+        const bodyText = document.body?.innerText || '';
+        return document.readyState !== 'loading' && app &&
+            app.getBoundingClientRect().width > 0 && bodyText.trim().length > 0;
+    }, { timeout }).then(() => true).catch(() => false);
+
+    if (!ready) {
+        throw new Error('رابط واتساپ در زمان مجاز بارگذاری نشد؛ اتصال اینترنت یا وضعیت ورود را بررسی کن.');
+    }
+
+    // منتظر می‌مانیم تا یکی از نشانه‌های رابط اصلی چت ظاهر شود.
+    const chatUiReady = await activePage.waitForFunction(() => {
+        const selectors = [
+            '[data-testid="chatlist-header"]',
+            '[data-testid="chat-list"]',
+            '#pane-side',
+            'div[aria-label*="Chat list"]',
+            'button[aria-label*="New chat"]',
+            'button[aria-label*="چت جدید"]'
+        ];
+        return selectors.some(selector => {
+            const el = document.querySelector(selector);
+            if (!el) return false;
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            return rect.width > 0 && rect.height > 0 &&
+                style.display !== 'none' && style.visibility !== 'hidden';
+        });
+    }, { timeout: 25000 }).then(() => true).catch(() => false);
+
+    if (!chatUiReady) {
+        const loginRequired = await activePage.evaluate(() =>
+            Boolean(document.querySelector('canvas[aria-label], [data-testid*="qrcode"], [data-ref]')) &&
+            /scan|qr|اسکن|کد/i.test(document.body?.innerText || '')
+        ).catch(() => false);
+        if (loginRequired) {
+            throw new Error('واتساپ در این سیستم وارد حساب نشده است؛ ابتدا QR را اسکن و ورود را کامل کن.');
+        }
+        throw new Error('صفحه واتساپ باز شد اما فهرست چت‌ها هنوز آماده نیست.');
+    }
+    return true;
+}
+
+async function openWhatsAppNewContact(activePage) {
+    // ابتدا میانبر را امتحان می‌کنیم؛ سپس در صورت نیاز از دکمه New chat استفاده می‌کنیم.
+    await activePage.keyboard.down('Control').catch(() => { });
+    await activePage.keyboard.down('Alt').catch(() => { });
+    await activePage.keyboard.press('N').catch(() => { });
+    await activePage.keyboard.up('Alt').catch(() => { });
+    await activePage.keyboard.up('Control').catch(() => { });
+
+    let opened = await clickWhatsAppText(
+        activePage,
+        ['New contact', 'مخاطب جدید', 'افزودن مخاطب', 'Add contact'],
+        9000
+    );
+    if (opened) return true;
+
+    const newChatButton = await clickWhatsAppSelectors(activePage, [
+        'button[aria-label="New chat"]',
+        'button[aria-label*="New chat"]',
+        '[title="New chat"]',
+        '[data-testid="new-chat-button"]',
+        'button[aria-label*="چت جدید"]',
+        '[title*="چت جدید"]',
+        '[data-testid="chatlist-header"] [role="button"]'
+    ], 12000);
+
+    if (newChatButton) {
+        opened = await clickWhatsAppText(
+            activePage,
+            ['New contact', 'مخاطب جدید', 'افزودن مخاطب', 'Add contact'],
+            12000
+        );
+    }
+
+    if (!opened) {
+        throw new Error('گزینه New contact پس از آماده‌شدن صفحه پیدا نشد؛ منوی New chat باز نشد یا رابط واتساپ تغییر کرده است.');
+    }
+    return true;
 }
 
 // رابط جدید واتساپ: پس از New contact باید ابتدا Add phone number انتخاب شود.
@@ -629,8 +715,12 @@ async function fillWhatsAppField(activePage, labels, value, timeout = 12000) {
             return true;
         }, { labels, value }).catch(() => false);
 
-        if (filled) return;
-        await wait(250);
+        if (filled) {
+            // به React فرصت می‌دهیم مقدار جدید را در state داخلی فرم ثبت کند.
+            await wait(450);
+            return;
+        }
+        await wait(300);
     }
     throw new Error(`فیلد واتساپ پیدا نشد: ${labels.join(' / ')}`);
 }
@@ -642,7 +732,8 @@ async function getWhatsAppContactState(activePage) {
             .replace(/\s+/g, ' ')
             .trim();
         const noAccount = bodyText.toLowerCase().includes(noWhatsAppMessage.toLowerCase()) ||
-            /this phone number is not on whatsapp/i.test(bodyText) ||
+            /this phone number\s+(?:is not|isn't)\s+on whatsapp/i.test(bodyText) ||
+            /invite them from your primary device/i.test(bodyText) ||
             /the number\s+\+?[\d ()-]+\s+isn't on whatsapp/i.test(bodyText) ||
             /is not on whatsapp/i.test(bodyText);
 
@@ -668,15 +759,142 @@ async function getWhatsAppContactState(activePage) {
         if (viewContact) return 'VIEW_CONTACT';
 
         const saveButton = [...document.querySelectorAll(
-            '[data-testid="save-contact-btn"],[aria-label="Save contact"],[aria-label="ذخیره مخاطب"]'
-        )].some(visible);
+            '[data-testid*="save-contact"],[aria-label*="Save contact" i],[aria-label*="ذخیره مخاطب"],button,[role="button"],div[role="button"]'
+        )].some(el => {
+            if (!visible(el)) return false;
+            const label = [el.innerText, el.textContent, el.getAttribute('aria-label'), el.getAttribute('title')]
+                .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
+            return label === 'save' || label === 'save contact' ||
+                label === 'ذخیره' || label === 'ذخیره مخاطب';
+        });
         if (saveButton) return 'SAVE_CONTACT';
 
         return false;
     }, NO_WHATSAPP_MESSAGE);
 }
 
-async function waitForWhatsAppContactState(activePage, timeout = 7000) {
+// در نسخه جدید واتساپ، پس از واردکردن شماره ممکن است پیام
+// "This phone number is on WhatsApp" همراه یک دکمه تیک نمایش داده شود.
+// این دکمه باید زده شود تا واتساپ به مرحله ذخیره/نمایش مخاطب برود.
+async function confirmWhatsAppPhoneNumber(activePage, timeout = 12000) {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+        const result = await activePage.evaluate(() => {
+            const norm = value => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            const visible = el => {
+                const rect = el.getBoundingClientRect();
+                const style = getComputedStyle(el);
+                return rect.width > 0 && rect.height > 0 &&
+                    style.display !== 'none' && style.visibility !== 'hidden' &&
+                    style.opacity !== '0';
+            };
+            const body = norm(document.body?.innerText || '');
+            const onWhatsApp = /this phone number is on whatsapp|this number is on whatsapp|این شماره تلفن در واتساپ است|این شماره در واتساپ است/i.test(body);
+            if (!onWhatsApp) return { status: 'WAIT', clicked: false };
+
+            // اول نشانه‌های مشخص آیکن تیک در نسخه‌های مختلف رابط را بررسی می‌کنیم.
+            const iconSelectors = [
+                '[data-icon="checkmark"]', '[data-icon="checkmark-large"]',
+                '[data-testid*="check"]', 'svg[aria-label*="check" i]'
+            ];
+            for (const selector of iconSelectors) {
+                for (const icon of document.querySelectorAll(selector)) {
+                    if (!visible(icon)) continue;
+                    const target = icon.closest('button,[role="button"],[tabindex]') || icon.parentElement;
+                    if (target && visible(target)) {
+                        target.click();
+                        return { status: 'CLICKED_ICON', clicked: true };
+                    }
+                }
+            }
+
+            // بعضی نسخه‌ها تیک را بدون aria-label در انتهای پنجره نمایش می‌دهند.
+            const dialogs = [...document.querySelectorAll('[role="dialog"], [data-testid*="modal"], [data-testid*="drawer"]')]
+                .filter(visible);
+            const roots = dialogs.length ? dialogs : [document.body];
+            const candidates = [];
+            for (const root of roots) {
+                for (const el of root.querySelectorAll('button,[role="button"],[tabindex="0"]')) {
+                    if (!visible(el)) continue;
+                    const label = norm([
+                        el.innerText, el.textContent, el.getAttribute('aria-label'),
+                        el.getAttribute('title'), el.getAttribute('data-testid')
+                    ].filter(Boolean).join(' '));
+                    const rect = el.getBoundingClientRect();
+                    const svg = el.querySelector('svg');
+                    const hasIcon = Boolean(svg || el.querySelector('[data-icon]'));
+                    const hasText = label.length > 0;
+                    // دکمه‌های دارای برچسب شناخته‌شده، یا دکمه آیکنی پایین-راست پنجره
+                    // را انتخاب می‌کنیم؛ از کلیک روی عناصر تصادفی جلوگیری می‌شود.
+                    if (/^(next|done|continue|save|تأیید|ادامه|ذخیره)$/.test(label)) {
+                        candidates.push({ el, score: 100 });
+                    } else if (!hasText && hasIcon) {
+                        candidates.push({ el, score: rect.bottom * 10000 + rect.right });
+                    }
+                }
+            }
+            candidates.sort((a, b) => b.score - a.score);
+            if (candidates.length) {
+                candidates[0].el.click();
+                return { status: 'CLICKED_BUTTON', clicked: true };
+            }
+            return { status: 'MESSAGE_VISIBLE_NO_BUTTON', clicked: false };
+        }).catch(() => ({ status: 'WAIT', clicked: false }));
+
+        if (result.clicked) {
+            await wait(900);
+            return true;
+        }
+        if (result.status === 'MESSAGE_VISIBLE_NO_BUTTON') await wait(400);
+        else await wait(250);
+    }
+    return false;
+}
+
+
+// دکمه واقعی ذخیره مخاطب در رابط فعلی واتساپ؛ این دکمه همان تیک پایین فرم است.
+// برای این مرحله به متن "This phone number is on WhatsApp" وابسته نیستیم.
+async function clickSaveContactTick(activePage, timeout = 18000) {
+    const selector = '[data-testid="save-contact-btn"]';
+    const deadline = Date.now() + timeout;
+
+    while (Date.now() < deadline) {
+        const buttons = await activePage.$$(selector).catch(() => []);
+        for (const button of buttons) {
+            const visible = await button.evaluate(isVisibleInPage).catch(() => false);
+            if (!visible) continue;
+            try {
+                // Puppeteer click باعث ارسال رویداد واقعی ماوس به div[role=button] می‌شود.
+                await button.click({ delay: 80, timeout: 2500 });
+            } catch (error) {
+                // fallback برای مواقعی که انیمیشن یا overlay مانع کلیک معمولی می‌شود.
+                const clicked = await button.evaluate(el => {
+                    if (!el || !el.isConnected) return false;
+                    el.focus();
+                    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+                    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+                    el.click();
+                    return true;
+                }).catch(() => false);
+                if (!clicked) {
+                    console.warn('[WhatsAppService] کلیک روی تیک ذخیره مخاطب ناموفق بود:', error.message);
+                    continue;
+                }
+            }
+
+            console.log('[WhatsAppService] دکمه تیک ذخیره مخاطب (save-contact-btn) کلیک شد.');
+            await wait(1200);
+            return 'SAVED';
+        }
+
+        const state = await getWhatsAppContactState(activePage).catch(() => false);
+        if (state === 'NOT_ON_WHATSAPP' || state === 'VIEW_CONTACT') return state;
+        await wait(250);
+    }
+    return false;
+}
+
+async function waitForWhatsAppContactState(activePage, timeout = 22000) {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
         const state = await getWhatsAppContactState(activePage).catch(() => false);
@@ -729,10 +947,14 @@ async function findWhatsAppMessageBox(activePage, timeout = 15000) {
 
 async function throwIfWhatsAppAccountMissing(activePage) {
     const missing = await activePage.evaluate((phrase) => {
-        const text = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        const text = (document.body?.innerText || '')
+            .replace(/[’‘`]/g, "'")
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
         return text.includes(phrase.toLowerCase()) ||
-            /this phone number is not on whatsapp\\.? invite them on your primary device/i.test(text) ||
-            /the number\\s+\\+?[\\d ()-]+\\s+isn't on whatsapp/i.test(text);
+            /this phone number\s+(?:is not|isn't)\s+on whatsapp\.?\s*invite them (?:from|on) your primary device/i.test(text) ||
+            /the number\s+\+?[\d ()-]+\s+isn't on whatsapp/i.test(text);
     }, NO_WHATSAPP_MESSAGE).catch(() => false);
     if (missing) {
         const error = new Error(NO_WHATSAPP_MESSAGE);
@@ -879,59 +1101,26 @@ export async function sendTextMessage(mobile, text) {
             }).catch(error => {
                 console.warn('[WhatsAppService] بازکردن صفحه اصلی واتساپ:', error.message);
             });
-            await wait(1800);
-
-            // باز کردن New contact مانند تست موفق Ctrl+Alt+N.
-            await activePage.keyboard.down('Control');
-            await activePage.keyboard.down('Alt');
-            await activePage.keyboard.press('N');
-            await activePage.keyboard.up('Alt');
-            await activePage.keyboard.up('Control');
-            await wait(800);
-
-            let newContactOpened = await clickWhatsAppText(
-                activePage,
-                ['New contact', 'مخاطب جدید', 'افزودن مخاطب', 'Add contact'],
-                2500
-            );
-
-            if (!newContactOpened) {
-                const newChatButton = await clickWhatsAppSelectors(activePage, [
-                    'button[aria-label="New chat"]',
-                    'button[aria-label*="New chat"]',
-                    '[title="New chat"]',
-                    '[data-testid="new-chat-button"]',
-                    'button[aria-label*="چت جدید"]',
-                    '[title*="چت جدید"]',
-                    '[data-testid="chatlist-header"] [role="button"]'
-                ], 3000);
-
-                if (newChatButton) {
-                    await wait(500);
-                    newContactOpened = await clickWhatsAppText(
-                        activePage,
-                        ['New contact', 'مخاطب جدید', 'افزودن مخاطب', 'Add contact'],
-                        5000
-                    );
-                }
-            }
-
-            if (!newContactOpened) {
-                throw new Error('گزینه New contact پیدا نشد؛ وضعیت ورود و صفحه اصلی واتساپ را بررسی کن.');
-            }
-
-            await wait(700);
-            await openWhatsAppAddPhoneNumber(activePage);
+            await waitForWhatsAppAppReady(activePage, 45000);
+            await openWhatsAppNewContact(activePage);
+            await openWhatsAppAddPhoneNumber(activePage, 18000);
             await fillWhatsAppField(activePage, ['First name', 'first name', 'نام کوچک', 'نام'], phone);
             await fillWhatsAppField(activePage, ['Phone', 'phone number', 'شماره تلفن', 'شماره', 'تلفن'], normalizePhoneForContactField(mobile));
             console.log(`[WhatsAppService] شماره در فرم مخاطب وارد شد: ${phone}`);
 
-            // پیش از هر کلیک ذخیره، حالت نبود حساب را صریح بررسی می‌کنیم.
-            const contactState = await waitForWhatsAppContactState(activePage, 6500);
+            // در رابط فعلی، تیک با data-testid="save-contact-btn" همان ذخیره‌کردن مخاطب است.
+            // مستقیماً همین دکمه را می‌زنیم و منتظر View contact یا Save contact دیگری نمی‌مانیم.
+            let contactState = await clickSaveContactTick(activePage, 18000);
+            if (contactState === 'SAVED') {
+                console.log('[WhatsAppService] مخاطب جدید با کلیک روی تیک ذخیره شد.');
+            } else if (!contactState) {
+                // فقط اگر تیک وجود نداشت، وضعیت مخاطب قبلی یا شماره نامعتبر را بررسی می‌کنیم.
+                contactState = await waitForWhatsAppContactState(activePage, 5000);
+            }
 
             if (contactState === 'NOT_ON_WHATSAPP') {
                 await markWhatsAppUnavailable(phone);
-                console.warn(`[WhatsAppService] 🚫 ${NO_WHATSAPP_MESSAGE} | شماره: ${phone}`);
+                console.warn(`[WhatsAppService] 🚫 شماره در واتساپ ثبت‌نام نشده؛ نتیجه دائمی است و باید از صف این کمپین رد شود | ${phone}`);
                 return {
                     success: false,
                     permanentFailure: true,
@@ -968,12 +1157,12 @@ export async function sendTextMessage(mobile, text) {
                     '[role="button"][aria-label="Save contact"]',
                     'div[aria-label="Save contact"]',
                     '[aria-label="ذخیره مخاطب"]'
-                ], 5000);
+                ], 15000);
                 if (!saveButton) throw new Error('دکمه Save contact پیدا نشد.');
-                await wait(1200);
-            } else {
+                await wait(1800);
+            } else if (contactState !== 'SAVED') {
                 // نبود پیام خطا به‌تنهایی اثبات نمی‌کند شماره فاقد حساب است.
-                throw new Error('پس از واردکردن شماره، واتساپ نه View contact، نه Save contact و نه پیام نبود حساب را نشان داد.');
+                throw new Error('پس از واردکردن شماره، دکمه تیک با data-testid=save-contact-btn پیدا نشد و وضعیت مخاطب هم مشخص نشد.');
             }
 
             let composer;
@@ -990,7 +1179,7 @@ export async function sendTextMessage(mobile, text) {
             const bodyText = await activePage.evaluate(() =>
                 (document.body?.innerText || '').replace(/\s+/g, ' ').trim()
             ).catch(() => '');
-            if (/this phone number is not on whatsapp\.?\s*invite them on your primary device/i.test(bodyText)) {
+            if (/this phone number\s+(?:is not|isn't)\s+on whatsapp\.?\s*invite them (?:from|on) your primary device/i.test(bodyText)) {
                 await markWhatsAppUnavailable(phone);
                 return {
                     success: false,
@@ -1015,8 +1204,9 @@ export async function sendTextMessage(mobile, text) {
             }
 
             await activePage.keyboard.press('Enter');
-            await wait(1000);
             console.log(`[WhatsAppService] ✅ ارسال پیام انجام شد | شماره: ${phone}`);
+            // پس از ارسال موفق، چند ثانیه صفحه واتساپ باز می‌ماند؛ سپس finally مرورگر را می‌بندد.
+            await wait(3500);
 
             return {
                 success: true,
@@ -1026,9 +1216,9 @@ export async function sendTextMessage(mobile, text) {
             };
         } catch (error) {
             if (error?.code === 'WHATSAPP_ACCOUNT_NOT_FOUND' ||
-                /this phone number is not on whatsapp/i.test(String(error?.message || ''))) {
+                /this phone number\s+(?:is not|isn't)\s+on whatsapp/i.test(String(error?.message || ''))) {
                 await markWhatsAppUnavailable(phone);
-                console.warn(`[WhatsAppService] 🚫 شماره فاقد حساب واتساپ است؛ از ارسال‌های بعدی این اجرا کنار گذاشته شد | ${phone}`);
+                console.warn(`[WhatsAppService] 🚫 شماره فاقد حساب واتساپ است؛ از صف این کمپین رد می‌شود و برای تلاش مجدد باقی نمی‌ماند | ${phone}`);
                 return {
                     success: false,
                     permanentFailure: true,
@@ -1075,51 +1265,19 @@ async function openWhatsAppChatForImage(activePage, phone) {
     }).catch(error => {
         console.warn('[WhatsAppService] بازکردن صفحه اصلی واتساپ برای عکس:', error.message);
     });
-    await wait(1500);
-
-    await activePage.keyboard.down('Control');
-    await activePage.keyboard.down('Alt');
-    await activePage.keyboard.press('N');
-    await activePage.keyboard.up('Alt');
-    await activePage.keyboard.up('Control');
-    await wait(700);
-
-    let newContactOpened = await clickWhatsAppText(
-        activePage,
-        ['New contact', 'مخاطب جدید', 'افزودن مخاطب', 'Add contact'],
-        2500
-    );
-
-    if (!newContactOpened) {
-        const newChatButton = await clickWhatsAppSelectors(activePage, [
-            'button[aria-label="New chat"]',
-            'button[aria-label*="New chat"]',
-            '[title="New chat"]',
-            '[data-testid="new-chat-button"]',
-            'button[aria-label*="چت جدید"]',
-            '[title*="چت جدید"]',
-            '[data-testid="chatlist-header"] [role="button"]'
-        ], 3000);
-        if (newChatButton) {
-            await wait(500);
-            newContactOpened = await clickWhatsAppText(
-                activePage,
-                ['New contact', 'مخاطب جدید', 'افزودن مخاطب', 'Add contact'],
-                4000
-            );
-        }
-    }
-
-    if (!newContactOpened) {
-        throw new Error('گزینه New contact برای ارسال عکس پیدا نشد؛ ورود واتساپ را بررسی کن.');
-    }
-
-    await wait(600);
-    await openWhatsAppAddPhoneNumber(activePage);
+    await waitForWhatsAppAppReady(activePage, 45000);
+    await openWhatsAppNewContact(activePage);
+    await openWhatsAppAddPhoneNumber(activePage, 18000);
     await fillWhatsAppField(activePage, ['First name', 'first name', 'نام کوچک', 'نام'], phone);
     await fillWhatsAppField(activePage, ['Phone', 'phone number', 'شماره تلفن', 'شماره', 'تلفن'], normalizePhoneForContactField(mobile));
 
-    const contactState = await waitForWhatsAppContactState(activePage, 6500);
+    // همان تیک مشخص‌شده در HTML، مستقیماً مخاطب جدید را ذخیره می‌کند.
+    let contactState = await clickSaveContactTick(activePage, 18000);
+    if (contactState === 'SAVED') {
+        console.log('[WhatsAppService] مخاطب جدید برای ارسال عکس با تیک ذخیره شد.');
+    } else if (!contactState) {
+        contactState = await waitForWhatsAppContactState(activePage, 5000);
+    }
     if (contactState === 'NOT_ON_WHATSAPP') {
         await markWhatsAppUnavailable(phone);
         const error = new Error(NO_WHATSAPP_MESSAGE);
@@ -1152,9 +1310,9 @@ async function openWhatsAppChatForImage(activePage, phone) {
         ], 5000);
         if (!saveButton) throw new Error('دکمه Save contact پیدا نشد.');
         await wait(1000);
-    } else {
+    } else if (contactState !== 'SAVED') {
         await throwIfWhatsAppAccountMissing(activePage);
-        throw new Error('وضعیت مخاطب برای ارسال عکس مشخص نشد.');
+        throw new Error('دکمه تیک ذخیره مخاطب با data-testid=save-contact-btn پیدا نشد و وضعیت مخاطب برای ارسال عکس مشخص نشد.');
     }
 
     try {
@@ -1290,12 +1448,13 @@ async function processWhatsAppImageActionInternal(
                 if (!clicked) throw new Error('دکمه ارسال عکس در پیش‌نمایش پیدا نشد.');
             }
 
-            await wait(1200);
             console.log(`[WhatsAppService] ✅ ارسال عکس${message ? ' همراه متن' : ''} انجام شد | شماره: ${phone}`);
+            // پس از ارسال موفق عکس نیز ۳.۵ ثانیه صبر می‌کنیم؛ سپس finally مرورگر را می‌بندد.
+            await wait(3500);
             return { success: true, phone, imagePath: image, caption: message, finalUrl: activePage.url() };
         } catch (error) {
             if (error?.code === 'WHATSAPP_ACCOUNT_NOT_FOUND' ||
-                /this phone number is not on whatsapp|isn't on whatsapp/i.test(String(error?.message || ''))) {
+                /this phone number\s+(?:is not|isn't)\s+on whatsapp/i.test(String(error?.message || ''))) {
                 await markWhatsAppUnavailable(phone);
                 console.warn(`[WhatsAppService] 🚫 شماره فاقد حساب واتساپ است | ${phone}`);
                 return {
